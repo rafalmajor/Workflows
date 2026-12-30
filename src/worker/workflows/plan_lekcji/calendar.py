@@ -21,7 +21,10 @@ SCOPES = ["https://www.googleapis.com/auth/calendar"]
 API = "https://www.googleapis.com/calendar/v3"
 GENERATOR = "plan-lekcji-workflow"
 STATE_DATE = "2030-01-01"  # data markerów stanu (poza oknami lekcji)
-_CONCURRENCY = 5
+_CONCURRENCY = 3
+_PACING_S = 0.3  # odstęp między zapisami (limity Calendar API)
+_RETRY_STATUS = {429, 500, 502, 503}
+_RETRY_BODY = ("rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded")
 
 
 class CalendarError(RuntimeError):
@@ -55,15 +58,19 @@ class GoogleCalendar:
         *,
         params: dict | None = None,
         body: dict | None = None,
-        attempts: int = 4,
+        attempts: int = 6,
     ) -> httpx.Response:
         last: Exception | None = None
         for i in range(1, attempts + 1):
             headers = {"Authorization": f"Bearer {await self._token()}"}
             try:
                 r = await self._http.request(method, url, headers=headers, params=params, json=body)
-                if r.status_code in (429, 500, 502, 503) and i < attempts:
-                    await asyncio.sleep(2**i)
+                retryable = r.status_code in _RETRY_STATUS or (
+                    r.status_code == 403
+                    and any(s in r.text for s in _RETRY_BODY)
+                )
+                if retryable and i < attempts:
+                    await asyncio.sleep(min(2**i, 45))
                     continue
                 if r.status_code >= 400:
                     raise CalendarError(f"{method} {url} -> {r.status_code}: {r.text[:400]}")
@@ -113,6 +120,7 @@ class GoogleCalendar:
         async def _delete(eid: str) -> None:
             async with sem:
                 await self._req("DELETE", f"{API}/calendars/{cal_id}/events/{eid}")
+                await asyncio.sleep(_PACING_S)
 
         await asyncio.gather(*[_delete(eid) for eid in ids])
         return len(ids)
@@ -124,6 +132,7 @@ class GoogleCalendar:
         async def _insert(payload: dict) -> None:
             async with sem:
                 await self._req("POST", f"{API}/calendars/{cal_id}/events", body=payload)
+                await asyncio.sleep(_PACING_S)
 
         await asyncio.gather(*[_insert(p) for p in payloads])
         return len(payloads)

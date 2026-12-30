@@ -17,20 +17,8 @@ from datetime import date, timedelta
 from typing import Any
 
 import mistralai.workflows as workflows
+from mistralai.workflows import workflow
 from pydantic import BaseModel
-
-from .activities import (
-    build_plan,
-    fetch_plan_pdf,
-    find_plan_url,
-    load_state,
-    parse_plan_pdf,
-    save_state,
-    send_alarm_email,
-    send_summary_email,
-    update_calendars,
-)
-from .config import app_config
 
 
 class PlanLekcjiInput(BaseModel):
@@ -43,6 +31,22 @@ class PlanLekcjiInput(BaseModel):
 class PlanLekcjiWorkflow:
     @workflows.workflow.entrypoint
     async def run(self, input: PlanLekcjiInput) -> dict[str, Any]:
+        # Import aktywności musi być leniwy: sandbox determinizmu Temporala
+        # blokuje łańcuch importów z httpx/google na poziomie modułu workflow.
+        with workflow.unsafe.imports_passed_through():
+            from .activities import (
+                build_plan,
+                fetch_plan_pdf,
+                find_plan_url,
+                load_state,
+                parse_plan_pdf,
+                save_state,
+                send_alarm_email,
+                send_summary_email,
+                update_calendars,
+            )
+            from .config import app_config
+
         ctx: dict[str, Any] = {}
         try:
             cfg = app_config()

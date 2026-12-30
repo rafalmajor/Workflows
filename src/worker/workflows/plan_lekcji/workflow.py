@@ -64,27 +64,30 @@ class PlanLekcjiWorkflow:
             ctx["pdf_sha256"] = pdf["sha256"][:16] + "..."
 
             # parsowanie + walidacja
-            parsed = await parse_plan_pdf(pdf["pdf_b64"], classes)
+            parsed = await parse_plan_pdf(pdf["pdf_b64"], classes, debug=input.debug)
             ctx["classes_parsed"] = {
                 cid: g.get("lesson_count") for cid, g in parsed["grids"].items()
             }
             if parsed["warnings"]:
                 ctx["warnings"] = parsed["warnings"]
 
-            # rozłożenie na daty
-            plan = await build_plan(parsed["grids"])
-            ctx["window"] = plan["window"]
-
             if input.debug:
-                grids_dbg = {
-                    cid: {
-                        "lesson_count": g.get("lesson_count"),
-                        "rows": g["rows"],
-                        "lessons_sample": g["lessons"][:12],
-                        "generated": g.get("generated"),
-                    }
-                    for cid, g in parsed["grids"].items()
-                }
+                grids_dbg: dict[str, Any] = {}
+                parse_errors = False
+                for cid, g in parsed["grids"].items():
+                    if "error" in g or "debug_words" in g:
+                        parse_errors = True
+                        grids_dbg[cid] = g
+                    else:
+                        grids_dbg[cid] = {
+                            "lesson_count": len(g["lessons"]),
+                            "rows": g["rows"],
+                            "lessons_sample": g["lessons"][:12],
+                            "generated": g.get("generated"),
+                        }
+                if parse_errors:
+                    return {"debug": grids_dbg, "warnings": parsed["warnings"]}
+                plan = await build_plan(parsed["grids"])
                 return {
                     "debug": grids_dbg,
                     "warnings": parsed["warnings"],
@@ -92,6 +95,10 @@ class PlanLekcjiWorkflow:
                     "event_counts": {k: len(v) for k, v in plan["events"].items()},
                     "summary": plan["summary"],
                 }
+
+            # rozłożenie na daty
+            plan = await build_plan(parsed["grids"])
+            ctx["window"] = plan["window"]
 
             changed = input.force or state.get("pdf_hash") != pdf["sha256"]
             window_end = date.fromisoformat(plan["window"]["end"])

@@ -29,23 +29,63 @@ class ParseError(ValueError):
     """PDF ma nieoczekiwaną strukturę."""
 
 
-def parse_pdf(pdf_bytes: bytes, target_classes: list[str]) -> dict[str, Any]:
-    """Zwraca siatki {symbol_klasy: strona} dla zadanych klas."""
+def parse_pdf(
+    pdf_bytes: bytes, target_classes: list[str], debug: bool = False
+) -> dict[str, Any]:
+    """Zwraca siatki {symbol_klasy: strona} dla zadanych klas.
+
+    W trybie debug błędy parsowania nie są rzucane: zamiast tego strona
+    zwraca {"error": ..., "debug_words": [...]} - zrzut współrzędnych słów,
+    żeby heurystyki można było dostroić do realnego PDF.
+    """
     import pdfplumber  # lazy import, aby moduł dał się testować bez zależności
 
     targets = {c.lower() for c in target_classes}
     out: dict[str, Any] = {}
+    first_words: list[dict] | None = None
     with pdfplumber.open(BytesIO(pdf_bytes)) as pdf:
         for page in pdf.pages:
             words = page.extract_words()
+            if first_words is None:
+                first_words = words
             label = _find_class_label(words)
             if label is None or label not in targets or label in out:
                 continue
-            out[label] = _parse_page(words)
+            try:
+                out[label] = _parse_page(words)
+            except ParseError as e:
+                if not debug:
+                    raise
+                out[label] = {"error": str(e), "debug_words": _dump_words(words)}
     missing = targets - set(out)
     if missing:
-        raise ParseError(f"Nie znaleziono w PDF stron klas: {', '.join(sorted(missing))}")
+        if not debug:
+            raise ParseError(
+                f"Nie znaleziono w PDF stron klas: {', '.join(sorted(missing))}"
+            )
+        if first_words is not None:
+            out["__strona1__"] = {
+                "error": (
+                    f"Brak stron klas: {', '.join(sorted(missing))}"
+                    " - zrzut pierwszej strony PDF"
+                ),
+                "debug_words": _dump_words(first_words),
+            }
     return out
+
+
+def _dump_words(words: list[dict], limit: int = 220) -> list[dict]:
+    """Zrzut diagnostyczny słów strony (tekst + współrzędne)."""
+    return [
+        {
+            "t": w["text"],
+            "x0": round(w["x0"], 1),
+            "x1": round(w["x1"], 1),
+            "top": round(w["top"], 1),
+            "bot": round(w["bottom"], 1),
+        }
+        for w in words[:limit]
+    ]
 
 
 def _find_class_label(words: list[dict]) -> str | None:

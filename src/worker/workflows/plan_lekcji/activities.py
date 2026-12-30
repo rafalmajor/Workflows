@@ -52,10 +52,15 @@ async def fetch_plan_pdf(url: str) -> dict[str, Any]:
 
 
 @workflows.activity(name="parse-plan-pdf")
-async def parse_plan_pdf(pdf_b64: str, classes: list[str]) -> dict[str, Any]:
+async def parse_plan_pdf(
+    pdf_b64: str, classes: list[str], debug: bool = False
+) -> dict[str, Any]:
     """Krok 3-6: kroi PDF po klasach, odczytuje lekcje i waliduje dane."""
     data = base64.b64decode(pdf_b64)
-    grids = parse_pdf(data, classes)
+    grids = parse_pdf(data, classes, debug=debug)
+    if debug:
+        # zrzuty diagnostyczne mogą nie mieć lekcji - bez walidacji
+        return {"grids": grids, "warnings": []}
     warnings = validate_grids(grids)
     for cid, grid in grids.items():
         grid["lesson_count"] = len(grid["lessons"])

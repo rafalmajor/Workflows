@@ -1,10 +1,18 @@
 """Parsowanie PDF planu lekcji wygenerowanego przez aSc Plan Lekcji.
 
-Układ strony (jedna klasa na stronę):
-- nagłówek: szkoła, wychowawca, data wygenerowania;
-- tabela: kolumny = dni (Pn..Pi), wiersze = godziny lekcyjne z czasami po lewej;
-- komórka: skrót przedmiotu / nauczyciel / sala / ewent. grupa;
-- na dole strony (w okolicy kolumny godzin) wydrukowany symbol klasy, np. "1a".
+Układ strony (jedna klasa na stronę), zweryfikowany na realnym PDF SP 56:
+
+- nagłówek: symbol klasy (duża czcionka, np. "1d"), wychowawca, nazwa szkoły;
+- wiersz numerów godzin 0..11 (top ~78) i pod nim wiersz czasów
+  "7:10 - 7:55  8:00 - 8:45 ..." (top ~99) - to NAGŁÓWKI KOLUMN,
+  każda para czasów definiuje jedną kolumnę (godzinę lekcyjną);
+- dni tygodnia (Pn, Wt, Sr, Czw, Pi) to WIERSZE - etykiety w lewej kolumnie,
+  w równych odstępach ~91pt; strefa dnia zaczyna się ok. 35pt nad
+  etykietą następnego dnia;
+- komórka (dzien x godzina) może zawierać NAKŁADAJĄCE SIĘ lekcje
+  (grupa 1 / grupa 2 / chętni) - rozdzielane markerami grup;
+  ostatnia linia lekcji to zwykle "sala Nauczyciel";
+- samodzielna linia "D" oznacza kontynuację bloku (druga godzina).
 
 Parsowanie oparte jest na współrzędnych słów (pdfplumber), więc kolejność
 tekstu w strumieniu PDF nie ma znaczenia.
@@ -18,11 +26,13 @@ from typing import Any
 DAYS = ["Pn", "Wt", "Śr", "Czw", "Pi"]
 CLASS_RE = re.compile(r"^\d[a-z]$")
 TIME_RE = re.compile(r"^\d{1,2}:\d{2}$")
-NUM_RE = re.compile(r"^\d{1,2}$")
 ROOM_RE = re.compile(r"^(?:\d{1,2}[AB]|SG|SP|ST|SDS|BAS|FIT|PK|SGW)$")
-GROUP_WORD_RE = re.compile(r"(?i)grupa|chętni")
+GROUP_LINE_RE = re.compile(r"(?i)^(?:\d\.\s*grupa|grupa\s*\d+|chętni)$")
 GROUP_SUBJ_RE = re.compile(r"(?i)^(?:\d\.\s*grupa|grupa\s*\d+)\s+(.+)$")
-FLAG_D_RE = re.compile(r"^([A-Z]) D$")
+FLAG_D_RE = re.compile(r"^([A-Z]+)\s+D$")
+
+# Odległość między początkiem strefy dnia a górną krawędzią etykiety dnia.
+DAY_ZONE_OFFSET = 35.0
 
 
 class ParseError(ValueError):
@@ -74,7 +84,7 @@ def parse_pdf(
     return out
 
 
-def _dump_words(words: list[dict], limit: int = 220) -> list[dict]:
+def _dump_words(words: list[dict], limit: int = 600) -> list[dict]:
     """Zrzut diagnostyczny słów strony (tekst + współrzędne)."""
     return [
         {
@@ -89,48 +99,12 @@ def _dump_words(words: list[dict], limit: int = 220) -> list[dict]:
 
 
 def _find_class_label(words: list[dict]) -> str | None:
+    """Symbol klasy: słowo typu "1d" z największą czcionką na stronie."""
     labels = [w for w in words if CLASS_RE.match(w["text"])]
     if not labels:
         return None
-    # aSc drukuje symbol klasy na dole strony; przy wielu trafieniach bierz najniższy
-    labels.sort(key=lambda w: w["top"])
-    return labels[-1]["text"].lower()
-
-
-def _nearest(values: list[float], x: float) -> int:
-    best, best_d = 0, abs(values[0] - x)
-    for i, v in enumerate(values):
-        d = abs(v - x)
-        if d < best_d:
-            best, best_d = i, d
-    return best
-
-
-def _cluster_time_rows(times: list[dict]) -> list[dict[str, Any]]:
-    """Grupuje słowa z czasami w wiersze godzin: [{top, start, end}]."""
-    rows: list[dict[str, Any]] = []
-    for w in sorted(times, key=lambda t: (t["top"], t["x0"])):
-        if rows and abs(w["top"] - rows[-1]["top"]) <= 3:
-            rows[-1]["times"].append(w)
-        else:
-            rows.append({"top": w["top"], "times": [w]})
-    result = []
-    for row in rows:
-        ts = sorted(row["times"], key=lambda t: t["x0"])
-        starts = [t["text"] for t in ts if TIME_RE.match(t["text"])]
-        if not starts:
-            continue
-        start = starts[0]
-        end = starts[-1] if len(starts) > 1 else starts[0]
-        result.append(
-            {
-                "top": (row["top"] + ts[len(ts) // 2]["bottom"]) / 2,
-                "no": len(result),
-                "start": _norm_time(start),
-                "end": _norm_time(end),
-            }
-        )
-    return result
+    best = max(labels, key=lambda w: (w["bottom"] - w["top"], -w["top"]))
+    return best["text"].lower()
 
 
 def _norm_time(t: str) -> str:
@@ -138,56 +112,123 @@ def _norm_time(t: str) -> str:
     return f"{int(h):02d}:{m}"
 
 
+def _time_header(words: list[dict]) -> list[dict[str, Any]]:
+    """Kolumny godzin z wiersza nagłówkowego z czasami.
+
+    Zwraca listę kolumn: [{"center", "x0", "x1", "start", "end"}],
+    uporządkowaną od lewej (godzina 0, 1, ...).
+    """
+    times = [w for w in words if TIME_RE.match(w["text"])]
+    # klastrowanie po współrzędnej top
+    rows: list[list[dict]] = []
+    for w in sorted(times, key=lambda t: (t["top"], t["x0"])):
+        if rows and abs(w["top"] - rows[-1][0]["top"]) <= 3:
+            rows[-1].append(w)
+        else:
+            rows.append([w])
+    header = max(rows, key=len, default=[])
+    if len(header) < 10:
+        raise ParseError(
+            f"Wiersz nagłówkowy godzin: znaleziono tylko {len(header)} czasów"
+        )
+    header.sort(key=lambda w: w["x0"])
+    cols: list[dict[str, Any]] = []
+    for i in range(0, len(header) - 1, 2):
+        a, b = header[i], header[i + 1]
+        cols.append(
+            {
+                "center": (a["x0"] + b["x1"]) / 2,
+                "x0": a["x0"],
+                "x1": b["x1"],
+                "start": _norm_time(a["text"]),
+                "end": _norm_time(b["text"]),
+            }
+        )
+    if len(cols) < 5:
+        raise ParseError(f"Rozpoznano tylko {len(cols)} kolumn godzin")
+    return cols
+
+
+def _day_labels(words: list[dict], below: float) -> list[dict]:
+    """Etykiety dni z lewej kolumny, od góry: Pn, Wt, Śr, Czw, Pi."""
+    labels = [
+        w
+        for w in words
+        if w["text"] in DAYS and w["top"] > below and w["x0"] < 100
+    ]
+    labels.sort(key=lambda w: w["top"])
+    if len(labels) < len(DAYS):
+        raise ParseError(
+            f"Znaleziono tylko {len(labels)} etykiet dni (oczekiwano {len(DAYS)})"
+        )
+    return labels[: len(DAYS)]
+
+
+def _day_zones(labels: list[dict], first_start: float) -> list[dict[str, Any]]:
+    """Strefy pionowe dni: [{day, start, end}]."""
+    starts = [max(first_start, labels[0]["top"] - DAY_ZONE_OFFSET)]
+    for lab in labels[1:]:
+        starts.append(lab["top"] - DAY_ZONE_OFFSET)
+    spacing = (labels[-1]["top"] - labels[0]["top"]) / (len(labels) - 1)
+    ends = starts[1:] + [starts[-1] + spacing]
+    zones = []
+    for i, lab in enumerate(labels):
+        zones.append(
+            {
+                "day": DAYS.index(lab["text"]),
+                "label": lab["text"],
+                "start": starts[i],
+                "end": ends[i],
+            }
+        )
+    return zones
+
+
 def _parse_page(words: list[dict]) -> dict[str, Any]:
-    # 1. Kolumny dni
-    day_centers: list[float] = []
-    day_bottom = 0.0
-    for d in DAYS:
-        cands = [w for w in words if w["text"] == d]
-        if not cands:
-            raise ParseError(f"Brak nagłówka kolumny {d}")
-        # nagłówek kolumny jest w najwyższym wierszu wystąpienia etykiety
-        w = min(cands, key=lambda c: c["top"])
-        day_centers.append((w["x0"] + w["x1"]) / 2)
-        day_bottom = max(day_bottom, w["bottom"])
+    cols = _time_header(words)
+    header_bottom = max(
+        (w["bottom"] for w in words if TIME_RE.match(w["text"])), default=0.0
+    )
+    labels = _day_labels(words, header_bottom)
+    zones = _day_zones(labels, header_bottom)
+    if len(zones) != len(labels):
+        raise ParseError("Nie udało się wyznaczyć stref dni")
 
-    # 2. Wiersze godzin
-    time_words = [w for w in words if TIME_RE.match(w["text"])]
-    rows = _cluster_time_rows(time_words)
-    if len(rows) < 5:
-        raise ParseError(f"Rozpoznano tylko {len(rows)} wierszy godzin")
+    left_edge = cols[0]["x0"] - 10
+    right_edge = cols[-1]["x1"] + 10
 
-    # 3. Przydział słów treści do komórek (dzień × godzina)
     cells: dict[tuple[int, int], list[dict]] = {}
     for w in words:
-        t = w["text"]
-        if w["text"] in DAYS or TIME_RE.match(t) or NUM_RE.match(t):
+        if w["x1"] < left_edge or w["x0"] > right_edge:
+            continue  # etykiety dni, marginesy, stopka poza tabela
+        if TIME_RE.match(w["text"]):
             continue
-        if CLASS_RE.match(t):
-            continue
-        if w["top"] <= day_bottom:
-            continue  # nagłówek strony
-        di = _nearest(day_centers, (w["x0"] + w["x1"]) / 2)
-        ri = _nearest([r["top"] for r in rows], (w["top"] + w["bottom"]) / 2)
-        if not (0 <= ri < len(rows)):
-            continue
-        cells.setdefault((di, ri), []).append(w)
+        mid_y = (w["top"] + w["bottom"]) / 2
+        if mid_y < zones[0]["start"] or mid_y >= zones[-1]["end"]:
+            continue  # nagłówek strony, numery godzin, stopka
+        zone = next(z for z in zones if z["start"] <= mid_y < z["end"])
+        mid_x = (w["x0"] + w["x1"]) / 2
+        ci = min(
+            range(len(cols)), key=lambda i: abs(cols[i]["center"] - mid_x)
+        )
+        cells.setdefault((zone["day"], ci), []).append(w)
 
-    # 4. Komórka -> lekcja
     lessons = []
-    for (di, ri), ws in cells.items():
-        lines = _cell_lines(ws)
-        if not lines:
-            continue
-        lesson = _cell_lesson(lines)
-        if not lesson:
-            continue
-        lesson["day"] = di
-        lesson["hour_no"] = rows[ri]["no"]
-        lesson["start"] = rows[ri]["start"]
-        lesson["end"] = rows[ri]["end"]
-        lessons.append(lesson)
+    for (day, ci), ws in cells.items():
+        for lesson in _cell_lessons(_cell_lines(ws)):
+            if lesson is None:
+                continue
+            lesson["day"] = day
+            lesson["hour_no"] = ci
+            lesson["start"] = cols[ci]["start"]
+            lesson["end"] = cols[ci]["end"]
+            lessons.append(lesson)
     lessons.sort(key=lambda l: (l["day"], l["hour_no"]))
+
+    rows = [
+        {"no": i, "start": c["start"], "end": c["end"]}
+        for i, c in enumerate(cols)
+    ]
     return {"rows": rows, "lessons": lessons, "generated": _page_generated(words)}
 
 
@@ -195,78 +236,98 @@ def _cell_lines(ws: list[dict]) -> list[str]:
     """Słowa komórki zgrupowane w linie tekstowe (po współrzędnej y)."""
     lines: list[tuple[float, list[dict]]] = []
     for w in sorted(ws, key=lambda x: (x["top"], x["x0"])):
-        if lines and abs(w["top"] - lines[-1][0]) <= 3:
+        if lines and abs(w["top"] - lines[-1][0]) <= 4:
             lines[-1][1].append(w)
         else:
             lines.append((w["top"], [w]))
-    return [" ".join(x["text"] for x in sorted(lw, key=lambda x: x["x0"])) for _, lw in lines]
+    return [
+        " ".join(x["text"] for x in sorted(lw, key=lambda x: x["x0"]))
+        for _, lw in lines
+    ]
 
 
-def _cell_lesson(lines: list[str]) -> dict[str, Any] | None:
-    """Rozbiera linie komórki na przedmiot / nauczyciela / salę / grupę."""
-    cleaned: list[str] = []
-    groups: list[str] = []
+def _cell_lessons(lines: list[str]) -> list[dict[str, Any] | None]:
+    """Dzieli linie komórki na lekcje (markery grup rozpoczynają nową lekcję)."""
+    chunks: list[list[str]] = []
+    cur: list[str] = []
     for ln in lines:
-        stripped = ln.strip()
-        if not stripped:
-            continue
-        m = GROUP_SUBJ_RE.match(stripped)
+        if GROUP_LINE_RE.match(ln.strip()):
+            if cur:
+                chunks.append(cur)
+            cur = [ln]
+        else:
+            cur.append(ln)
+    if cur:
+        chunks.append(cur)
+    return [_chunk_lesson(ch) for ch in chunks]
+
+
+def _chunk_lesson(lines: list[str]) -> dict[str, Any] | None:
+    """Rozbiera linie jednej lekcji: grupa / przedmiot / sala / nauczyciel / D."""
+    group = None
+    body = list(lines)
+    if body and GROUP_LINE_RE.match(body[0].strip()):
+        group = body[0].strip()
+        body = body[1:]
+        if not body:
+            return None
+    # "grupa 1 MAT" - grupa i przedmiot w jednej linii
+    for i, ln in enumerate(body):
+        m = GROUP_SUBJ_RE.match(ln.strip())
         if m and m.group(1).strip():
-            # np. "grupa 1 MAT" - grupa i przedmiot w jednej linii
-            groups.append(stripped)
-            cleaned.append(m.group(1).strip())
-            continue
-        if GROUP_WORD_RE.search(stripped) and len(stripped) <= 12:
-            groups.append(stripped)  # "1. Grupa", "2. Grupa", "chętni"
-            continue
-        cleaned.append(stripped)
-
-    # sala: szukana od końca komórki (kody sal: 47A, SG, SDS, BAS, ...)
-    room_idx = None
-    for i in range(len(cleaned) - 1, -1, -1):
-        if ROOM_RE.match(cleaned[i]):
-            room_idx = i
+            if group is None:
+                group = ln.strip()
+            body[i] = m.group(1).strip()
             break
-    room = cleaned[room_idx] if room_idx is not None else None
-    if room_idx is not None and room_idx >= 1:
-        teacher = cleaned[room_idx - 1]
-        subj_parts = cleaned[: room_idx - 1]
-    elif room_idx is not None:
-        teacher = None
-        subj_parts = []
-    else:
-        teacher = None
-        subj_parts = cleaned[:-1] if len(cleaned) > 1 else list(cleaned)
 
-    # flaga "D" - w planach aSc oznacza kontynuację (druga godzina bloku)
+    room = None
+    teacher = None
+    subj_lines = body
+    if len(body) >= 1:
+        tokens = body[-1].strip().split()
+        room_i = next(
+            (i for i in range(len(tokens) - 1, -1, -1)
+            if ROOM_RE.match(tokens[i])),
+            None,
+        )
+        if room_i is not None and len(body) >= 2:
+            room = tokens[room_i]
+            teacher = " ".join(t for i, t in enumerate(tokens) if i != room_i)
+            subj_lines = body[:-1]
+            if len(subj_lines) == 1 and subj_lines[0] == group:
+                # cała komórka to była linia grupy - brak przedmiotu
+                subj_lines = []
+
     flag_d = False
-    parts: list[str] = []
-    for p in subj_parts:
-        if p == "D":
-            flag_d = True
-            continue
-        m = FLAG_D_RE.match(p)
+    if subj_lines and subj_lines[-1].strip() == "D":
+        flag_d = True
+        subj_lines = subj_lines[:-1]
+    cleaned: list[str] = []
+    for ln in subj_lines:
+        m = FLAG_D_RE.match(ln.strip())
         if m:
-            parts.append(m.group(1))  # np. "G D" -> fragment "G" + flaga
+            cleaned.append(m.group(1))
             flag_d = True
             continue
-        parts.append(p)
+        cleaned.append(ln.strip())
+    while cleaned and not cleaned[-1]:
+        cleaned.pop()
 
-    title_code = _join_parts(parts)
+    title_code = _join_parts(cleaned)
     if title_code == "?":
         return None
     return {
         "title_code": title_code,
         "room": room,
-        "teacher": teacher,
-        "group": "; ".join(groups) if groups else None,
+        "teacher": teacher or None,
+        "group": group,
         "flag_d": flag_d,
         "raw": " | ".join(lines),
     }
 
 
 def _join_parts(parts: list[str]) -> str:
-    """Skleja fragmenty przedmiotu: 1-literowe fragmenty bez spacji (RPW+F=RPWF)."""
+    """Skleja linie przedmiotu; 1-literowe fragmenty bez spacji (RPW+F=RPWF)."""
     if not parts:
         return "?"
     out = parts[0]
@@ -294,6 +355,8 @@ def validate_grids(grids: dict[str, Any], min_lessons: int = 5) -> list[str]:
     if not grids:
         raise ParseError("Nie odczytano żadnej klasy z PDF")
     for cid, grid in grids.items():
+        if "error" in grid:
+            raise ParseError(f"Klasa {cid}: {grid['error']}")
         lessons = grid["lessons"]
         if not lessons:
             raise ParseError(f"Klasa {cid}: nie odczytano żadnej lekcji")

@@ -1,0 +1,16 @@
+{
+  "rok_szkolny": "2026/2027",
+  "koniec_roku": "2027-06-25",
+  "dni_wolne": [
+    { "od": "2026-12-23", "do": "2026-12-31", "powod": "Zimowa przerwa świąteczna" },
+    { "od": "2027-01-01", "do": "2027-01-01", "powod": "Nowy Rok" },
+    { "od": "2027-01-06", "do": "2027-01-06", "powod": "Trzech Króli" },
+    { "od": "2027-02-15", "do": "2027-02-28", "powod": "Ferie zimowe (zachodniopomorskie)" },
+    { "od": "2027-03-25", "do": "2027-03-30", "powod": "Wiosenna przerwa świąteczna" },
+    { "od": "2027-05-01", "do": "2027-05-01", "powod": "Święto Pracy" },
+    { "od": "2027-05-03", "do": "2027-05-03", "powod": "Święto Konstytucji 3 Maja" },
+    { "od": "2027-05-27", "do": "2027-05-27", "powod": "Boże Ciało" }
+  ],
+  "dni_dyrektorskie": [],
+  "uwagi": "Wakacje od 26.06.2027. Uzupełnij dni dyrektorskie ogłoszone przez szkołę (sekcja dni_dyrektorskie, format: {\"od\": \"YYYY-MM-DD\", \"do\": \"YYYY-MM-DD\", \"powod\": \"...\"})."
+}

@@ -1,0 +1,21 @@
+{
+  "site_url": "https://sp56szczecin.pl",
+  "media_search_query": "plan klas",
+  "plan_title_pattern": "plan\\s+klas",
+  "plan_pages": ["/plan-lekcji/", "/"],
+  "kids": [
+    {
+      "name": "Emilka",
+      "class_id": "1d",
+      "calendar_id": "hnbmuee80d3dcjvgs35c5j6i7g@group.calendar.google.com"
+    },
+    {
+      "name": "Kuba",
+      "class_id": "4d",
+      "calendar_id": "rdepb7aat2bkoq9ofbstnl18qs@group.calendar.google.com"
+    }
+  ],
+  "recipients": ["rafal.major@gmail.com"],
+  "weeks_ahead": 8,
+  "timezone": "Europe/Warsaw"
+}

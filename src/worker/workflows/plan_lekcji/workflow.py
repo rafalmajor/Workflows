@@ -38,6 +38,7 @@ class PlanLekcjiWorkflow:
                 build_plan,
                 fetch_plan_pdf,
                 find_plan_url,
+                load_config,
                 load_state,
                 parse_plan_pdf,
                 save_state,
@@ -45,11 +46,10 @@ class PlanLekcjiWorkflow:
                 send_summary_email,
                 update_calendars,
             )
-            from .config import app_config
 
         ctx: dict[str, Any] = {}
         try:
-            cfg = app_config()
+            cfg = await load_config()
             classes = [kid["class_id"] for kid in cfg["kids"]]
 
             # stan (hash ostatniego PDF, koniec okna)

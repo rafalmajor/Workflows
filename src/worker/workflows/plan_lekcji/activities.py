@@ -23,6 +23,16 @@ def _kid_calendar(kid_name: str) -> str:
     raise KeyError(f"Nieznane dziecko: {kid_name}")
 
 
+@workflows.activity(name="load-config")
+async def load_config() -> dict[str, Any]:
+    """Konfiguracja workflow z plików JSON.
+
+    Odczyt plików musi być w aktywności: sandbox determinizmu Temporala
+    blokuje open() w kodzie workflow.
+    """
+    return app_config()
+
+
 @workflows.activity(name="find-plan-url")
 async def find_plan_url(fallback_url: str | None = None) -> dict[str, Any]:
     """Krok 1: znajdź aktualny link do PDF z planem na stronie szkoły."""

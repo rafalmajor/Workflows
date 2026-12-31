@@ -25,6 +25,7 @@ class PlanLekcjiInput(BaseModel):
     force: bool = False
     dry_run: bool = False
     debug: bool = False
+    purge: bool = False
 
 
 @workflows.workflow.define(name="plan-lekcji-update")
@@ -41,6 +42,7 @@ class PlanLekcjiWorkflow:
                 load_config,
                 load_state,
                 parse_plan_pdf,
+                purge_calendars,
                 save_state,
                 send_alarm_email,
                 send_summary_email,
@@ -49,6 +51,11 @@ class PlanLekcjiWorkflow:
 
         ctx: dict[str, Any] = {}
         try:
+            if input.purge:
+                # kasowanie wszystkich zdarzen (oprocz markerow stanu) od wczoraj
+                stats = await purge_calendars()
+                return {"status": "wyczyszczono", "purge": stats}
+
             cfg = await load_config()
             classes = [kid["class_id"] for kid in cfg["kids"]]
 

@@ -33,6 +33,30 @@ async def load_config() -> dict[str, Any]:
     return app_config()
 
 
+@workflows.activity(name="purge-calendars")
+async def purge_calendars() -> dict[str, Any]:
+    """Kasuje wszystkie zdarzenia w kalendarzach dzieci od wczoraj wzwyż.
+
+    Markery stanu workflow (2030) są zachowywane, żeby codzienny run
+    nie odtworzył lekcji po czyszczeniu.
+    """
+    from datetime import date, timedelta
+
+    start = (date.today() - timedelta(days=1)).isoformat()
+    end = "2031-01-05"
+    cfg = app_config()
+    gcal = calmod.GoogleCalendar()
+    try:
+        stats: dict[str, Any] = {}
+        for kid in cfg["kids"]:
+            stats[kid["name"]] = await gcal.purge_all_events(
+                kid["calendar_id"], start, end
+            )
+        return {"start": start, "end": end, "calendars": stats}
+    finally:
+        await gcal.close()
+
+
 @workflows.activity(name="find-plan-url")
 async def find_plan_url(fallback_url: str | None = None) -> dict[str, Any]:
     """Krok 1: znajdź aktualny link do PDF z planem na stronie szkoły."""

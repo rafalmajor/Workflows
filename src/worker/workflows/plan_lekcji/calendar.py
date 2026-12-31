@@ -139,6 +139,37 @@ class GoogleCalendar:
 
     # ---------- stan ----------
 
+    async def purge_all_events(self, cal_id: str, start: str, end: str) -> int:
+        """Usuwa WSZYSTKIE zdarzenia w oknie [start, end) poza markerami stanu.
+
+        Rekurencyjne serie sa rozwijane do wystapien (singleEvents), więc
+        kasowane są tylko wystąpienia od 'start' wzwyż, nie historia.
+        """
+        events = await self._list_all(
+            cal_id,
+            {
+                "timeMin": f"{start}T00:00:00Z",
+                "timeMax": f"{end}T00:00:00Z",
+                "singleEvents": "true",
+                "maxResults": 2500,
+            },
+        )
+        ids = []
+        for ev in events:
+            private = (ev.get("extendedProperties") or {}).get("private") or {}
+            if private.get("type") == "state":
+                continue
+            ids.append(ev["id"])
+        sem = asyncio.Semaphore(_CONCURRENCY)
+
+        async def _delete(eid: str) -> None:
+            async with sem:
+                await self._req("DELETE", f"{API}/calendars/{cal_id}/events/{eid}")
+                await asyncio.sleep(_PACING_S)
+
+        await asyncio.gather(*[_delete(eid) for eid in ids])
+        return len(ids)
+
     async def load_state(self, cal_id: str) -> dict[str, Any]:
         events = await self._list_all(
             cal_id,

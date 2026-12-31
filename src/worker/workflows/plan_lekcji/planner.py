@@ -2,15 +2,24 @@
 
 Okno zdarzeń: od dziś do końca 'weeks_ahead' tygodni, ograniczone końcem roku
 szkolnego. Weekendy oraz dni wolne z harmonogramu roku są pomijane.
+
+Lekcje z podziałem na grupy (markery "1. Grupa"/"grupa 2" w komórce planu)
+są filtrowane: dziecko widzi tylko lekcje swojej grupy (pole 'group'
+w config/plan_lekcji.json). Lekcje bez numeru grupy (wspólne, "chętni")
+są pokazywane zawsze.
 """
 
 import base64
+import re
 from datetime import date, timedelta
 from typing import Any
 
 from .config import app_config, harmonogram, subject_names
 
 DAY_NAMES = ["Poniedziałek", "Wtorek", "Środa", "Czwartek", "Piątek"]
+
+# "1. Grupa" / "1.Grupa" (cyfra przed) albo "grupa 2" / "grupa 2 WF" (cyfra po)
+GROUP_NO_RE = re.compile(r"(?i)(?:(\d+)\.?\s*grupa|grupa\s*(\d+))")
 
 
 def _dates_range(start: date, end: date):
@@ -49,6 +58,38 @@ def _display_title(title_code: str, names: dict[str, str]) -> str:
     return names.get(key, title_code)
 
 
+def lesson_group_no(lesson: dict[str, Any]) -> int | None:
+    """Numer grupy lekcji z markera ('1. Grupa' / 'grupa 2' -> 1 / 2).
+
+    Zwraca None, gdy lekcja nie ma numeru grupy (lekcja wspólna, "chętni",
+    marker bez cyfry) - taką lekcję widzą wszystkie dzieci.
+    """
+    g = lesson.get("group")
+    if not g:
+        return None
+    m = GROUP_NO_RE.search(str(g))
+    if not m:
+        return None
+    return int(m.group(1) or m.group(2))
+
+
+def kid_lessons(grid: dict[str, Any], kid: dict[str, Any]) -> list[dict[str, Any]]:
+    """Lekcje siatki klasy widoczne dla danego dziecka.
+
+    Przy podziale na grupy pokazywana jest tylko lekcja grupy dziecka
+    (kid['group']); druga grupa jest pomijana. Gdy dziecko nie ma
+    skonfigurowanej grupy, pokazywane są wszystkie lekcje.
+    """
+    kid_group = kid.get("group")
+    out: list[dict[str, Any]] = []
+    for lesson in grid.get("lessons", []):
+        g = lesson_group_no(lesson)
+        if g is not None and kid_group is not None and g != kid_group:
+            continue
+        out.append(lesson)
+    return out
+
+
 def kid_events(grid: dict[str, Any], kid: dict[str, Any], window: dict[str, str]) -> list[dict[str, Any]]:
     """Buduje listę zdarzeń kalendarzowych dla jednego dziecka w oknie."""
     names = subject_names()
@@ -63,7 +104,7 @@ def kid_events(grid: dict[str, Any], kid: dict[str, Any], window: dict[str, str]
         iso = d.isoformat()
         if iso in free:
             continue
-        for lesson in grid["lessons"]:
+        for lesson in kid_lessons(grid, kid):
             if lesson["day"] != d.weekday():
                 continue
             title = _display_title(lesson["title_code"], names)
@@ -114,7 +155,7 @@ def weekly_summary(grids: dict[str, Any], window: dict[str, str]) -> str:
             if iso in free:
                 lines.append(f"{day_line}: dzień wolny ({free[iso]})")
                 continue
-            todays = [l for l in grid["lessons"] if l["day"] == di]
+            todays = [l for l in kid_lessons(grid, kid) if l["day"] == di]
             if not todays:
                 lines.append(f"{day_line}: brak lekcji")
                 continue

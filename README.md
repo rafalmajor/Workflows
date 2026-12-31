@@ -10,10 +10,12 @@ z planem lekcji. Gdy plan się zmieni:
 4. waliduje dane (brakujące klasy, mało lekcji, złe kolumny → alarm),
 5. rozkłada plan na konkretne daty od **bieżącego tygodnia** do 8 tygodni w przód,
    pomijając weekendy i dni wolne z `config/harmonogram.json`,
-6. usuwa swoje wcześniejsze zdarzenia w oknie i tworzy nowe w Google Calendar
+6. filtruje lekcje z podziałem na grupy — dziecko widzi tylko swoją grupę
+   (pole `group` w `config/plan_lekcji.json`),
+7. usuwa swoje wcześniejsze zdarzenia w oknie i tworzy nowe w Google Calendar
    (osobne kalendarze dzieci; historia przed oknem zostaje nietknięta),
-7. zapisuje stan (hash, URL, koniec okna) jako marker w kalendarzach,
-8. wysyła mail z PDF-em, linkami do kalendarzy i zestawieniem lekcji
+8. zapisuje stan (hash, URL, koniec okna) jako marker w kalendarzach,
+9. wysyła mail z PDF-em, linkami do kalendarzy i zestawieniem lekcji
    **dzień po dniu** na bieżący tydzień.
 
 Każdy błąd (strona niedostępna, PDF nieparsowalny, błąd kalendarza, brak walidacji)
@@ -26,7 +28,7 @@ plan-lekcji/
 ├── Dockerfile              # obraz workera (CMD: python -m worker.entrypoints.worker)
 ├── pyproject.toml
 ├── config/
-│   ├── plan_lekcji.json    # dzieci, klasy, kalendarze, odbiorcy, okno tygodni
+│   ├── plan_lekcji.json    # dzieci, klasy, grupy, kalendarze, odbiorcy, okno tygodni
 │   ├── harmonogram.json    # rok szkolny: święta, ferie, dni dyrektorskie
 │   └── przedmioty.json     # mapowanie skrótów przedmiotów na pełne nazwy
 └── src/worker/
@@ -36,7 +38,7 @@ plan-lekcji/
         ├── activities.py    # aktywności: fetch, parse, calendar, mail
         ├── discovery.py    # znajdź aktualny PDF na stronie szkoły
         ├── pdf_parser.py    # aSc Plan Lekcji → siatka dzień × godzina
-        ├── planner.py      # siatka → zdarzenia na konkretne daty
+        ├── planner.py      # siatka → zdarzenia na konkretne daty (+ filtr grup)
         ├── calendar.py     # Google Calendar przez konto serwisowe
         ├── mailer.py       # Gmail SMTP
         └── config.py       # konfiguracja + sekrety ze środowiska
@@ -49,7 +51,17 @@ plan-lekcji/
 {"force": true}       // aktualizacja nawet bez zmiany PDF
 {"dry_run": true}     // analiza bez zmian w kalendarzach
 {"debug": true}       // dane diagnostyczne parsowania
+{"purge": true}       // kasowanie wszystkich zdarzeń od wczoraj (poza markerami stanu)
 ```
+
+## Grupy
+
+Dzieci mogą mieć przypisaną grupę (pole `group` w `config/plan_lekcji.json`).
+Lekcje z podziałem na grupy (markery „1. Grupa" / „grupa 2" w komórce planu)
+trafiają do kalendarza i zestawienia tylko wtedy, gdy numer grupy lekcji
+zgadza się z grupą dziecka. Lekcje wspólne (bez markera) i oznaczone
+„chętni" są pokazywane zawsze. Gdy dziecko nie ma skonfigurowanej grupy,
+pokazywane są wszystkie lekcje.
 
 ## Sekrety (Mistral Studio → Secrets, potem dowiązane do deploymentu)
 
@@ -75,7 +87,7 @@ python -m worker.entrypoints.worker
 
 Deployment budowany jest z tego repozytorium (Mistral GitHub App):
 
-- `build_directory`: `plan-lekcji`
+- `build_directory`: `.`
 - `dockerfile_path`: `Dockerfile`
 - `revision`: `main`
 

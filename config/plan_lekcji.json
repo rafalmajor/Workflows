@@ -7,11 +7,13 @@
     {
       "name": "Emilka",
       "class_id": "1d",
+      "group": 2,
       "calendar_id": "hnbmuee80d3dcjvgs35c5j6i7g@group.calendar.google.com"
     },
     {
       "name": "Kuba",
       "class_id": "4d",
+      "group": 1,
       "calendar_id": "rdepb7aat2bkoq9ofbstnl18qs@group.calendar.google.com"
     }
   ],
